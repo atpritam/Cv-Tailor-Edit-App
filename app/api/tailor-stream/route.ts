@@ -118,12 +118,12 @@ export async function POST(request: NextRequest) {
           2,
         );
 
-        await new Promise((resolve) => setTimeout(resolve, 260));
-
         let lastAnalysisSent = 0;
+        let lastAnalysisJson: string | undefined;
 
         // Start analysis
-        const streamAnalysis = generateContentStreaming(
+        const analysisDelay = new Promise<void>((resolve) => setTimeout(resolve, 260));
+        const streamAnalysis = analysisDelay.then(() => generateContentStreaming(
           createAnalysisPrompt(jobDescription, resumeText),
           (chunk, accumulated) => {
             const now = Date.now();
@@ -131,12 +131,13 @@ export async function POST(request: NextRequest) {
             if (now - lastAnalysisSent > 120) {
               try {
                 const jsonStr = extractFirstJson(accumulated);
-                if (jsonStr) {
+                if (jsonStr && jsonStr !== lastAnalysisJson) {
                   const parsed = JSON.parse(jsonStr);
                   safeEnqueue(
                     `data: ${JSON.stringify({ type: "analysis_partial", data: parsed })}\n\n`,
                   );
                   lastAnalysisSent = now;
+                  lastAnalysisJson = jsonStr;
                 }
               } catch (error: any) {
                 // Ignore parse errors during streaming
@@ -146,12 +147,11 @@ export async function POST(request: NextRequest) {
           async (fullText) => {
             try {
               const jsonStr = extractFirstJson(fullText);
-              if (jsonStr) {
-                const parsed = JSON.parse(jsonStr);
-                safeEnqueue(
-                  `data: ${JSON.stringify({ type: "analysis_complete", data: parsed })}\n\n`,
-                );
-              }
+              if (!jsonStr) throw new Error("Failed to extract JSON from analysis response");
+              const parsed = JSON.parse(jsonStr);
+              safeEnqueue(
+                `data: ${JSON.stringify({ type: "analysis_complete", data: parsed })}\n\n`,
+              );
             } catch (err: any) {
               console.error(
                 "Analysis parse error:",
@@ -187,7 +187,7 @@ export async function POST(request: NextRequest) {
               }
             }
           },
-        );
+        ));
 
         const [, htmlText] = await Promise.all([streamAnalysis, generateHtml]);
 
