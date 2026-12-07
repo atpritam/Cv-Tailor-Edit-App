@@ -1,10 +1,11 @@
 export type ClaimCategory = "skill" | "metric" | "duration";
 export type VerificationStatus = "supported" | "unverified" | "potential_conflict";
-type UnavailableReason = "missing_source" | "empty_source" | "empty_tailored" | "input_limit" | "candidate_limit" | "comparison_limit" | "invalid_context";
+export type IntegrityUnavailableReason = "missing_source" | "empty_source" | "empty_tailored" | "input_limit" | "candidate_limit" | "comparison_limit" | "invalid_context" |
+  "image_transcription" | "pdf_no_text" | "no_completed_resume" | "unpaired_result" | "text_extraction_failed" | "verification_failed";
 type Reason = "source_match" | "no_evidence" | "weak_context" | "ambiguous_evidence" | "different_value" | "different_direction" | "opposite_polarity";
 
 /** Half-open UTF-16 offsets into the corresponding input. Use non-overlapping spans. */
-export type ResumeContext = { start: number; end: number; section?: string; scope?: string; scopeKind?: "role" | "project" };
+export type ResumeContext = { start: number; end: number; section?: string; scope?: string; scopeKind?: "role" | "project"; requiresScope?: boolean };
 export type Evidence = ResumeContext & { text: string; matchStart: number; matchEnd: number };
 export type IntegrityFinding = {
   id: string;
@@ -19,7 +20,12 @@ export type IntegrityFinding = {
 export type IntegrityReport = {
   findings: IntegrityFinding[];
   counts: { category: Record<ClaimCategory, number>; status: Record<VerificationStatus, number> };
-} & ({ availability: "checked" } | { availability: "unavailable"; reason: UnavailableReason });
+} & ({ availability: "checked" } | { availability: "unavailable"; reason: IntegrityUnavailableReason });
+
+export function unavailableIntegrityReport(reason: IntegrityUnavailableReason): IntegrityReport {
+  return { availability: "unavailable", reason, findings: [],
+    counts: { category: { skill: 0, metric: 0, duration: 0 }, status: { supported: 0, unverified: 0, potential_conflict: 0 } } };
+}
 
 const MAX_INPUT = 100_000;
 const MAX_CANDIDATES = 250;
@@ -73,7 +79,7 @@ function excerpt(clause: Clause, index: number, length: number): Evidence {
   const text = clause.text.slice(offset, offset + MAX_EXCERPT);
   const start = clause.start + offset;
   return { text, start, end: start + text.length, matchStart: clause.start + index,
-    matchEnd: clause.start + index + length, section: clause.section, scope: clause.scope, scopeKind: clause.scopeKind };
+    matchEnd: clause.start + index + length, section: clause.section, scope: clause.scope, scopeKind: clause.scopeKind, requiresScope: clause.requiresScope };
 }
 
 function decimal(raw: string, multiplier = 1): string | undefined {
@@ -93,7 +99,7 @@ function responsibility(text: string): string {
   return "";
 }
 
-function extract(text: string, hints: readonly ResumeContext[]): Candidate[] | UnavailableReason {
+function extract(text: string, hints: readonly ResumeContext[]): Candidate[] | IntegrityUnavailableReason {
   if (hints.length > MAX_CANDIDATES) return "input_limit";
   const spans = [...hints].sort((a, b) => a.start - b.start);
   if (spans.some(({ start, end, section, scope }, i) => !Number.isInteger(start) || !Number.isInteger(end) ||
@@ -133,7 +139,8 @@ function extract(text: string, hints: readonly ResumeContext[]): Candidate[] | U
     while (spans[span]?.end <= start) span++;
     const hint = spans[span]?.start <= start && start + trimmed.length <= spans[span]?.end ? spans[span] : undefined;
     const clause: Clause = { text: trimmed, start, section: hint?.section ?? section,
-      scope: hint?.scope ?? ([role, project].filter(Boolean).join(" / ") || undefined),
+      scope: hint?.requiresScope ? hint.scope : hint?.scope ?? ([role, project].filter(Boolean).join(" / ") || undefined),
+      requiresScope: hint?.requiresScope,
       scopeKind: hint?.scope ? hint.scopeKind : project ? "project" : role ? "role" : undefined };
     if ((clause.scope?.length ?? 0) > MAX_EXCERPT) return "input_limit";
     if (contactSection.test(clause.section ?? "") || contactSection.test(trimmed) || /^\s*(?:phone|email|address|location|website)\s*:/i.test(trimmed)) continue;
@@ -270,6 +277,7 @@ const explanations: Record<Reason, string> = {
 };
 
 function sameScope(claim: Candidate, source: Candidate): boolean {
+  if (claim.requiresScope && (!claim.scope || !source.scope)) return false;
   if (claim.category === "skill" && !claim.scope && !claim.responsibility) return true;
   if (lower(claim.scope ?? "") !== lower(source.scope ?? "")) return false;
   if (claim.scopeKind && source.scopeKind && claim.scopeKind !== source.scopeKind) return false;
@@ -338,10 +346,7 @@ export function verifyResumeIntegrity(
   context: { original?: readonly ResumeContext[]; tailored?: readonly ResumeContext[] } = {},
 ): IntegrityReport {
   const counts = { category: { skill: 0, metric: 0, duration: 0 }, status: { supported: 0, unverified: 0, potential_conflict: 0 } };
-  const unavailable = (reason: UnavailableReason): IntegrityReport => ({
-    availability: "unavailable", reason, findings: [],
-    counts: { category: { skill: 0, metric: 0, duration: 0 }, status: { supported: 0, unverified: 0, potential_conflict: 0 } },
-  });
+  const unavailable = unavailableIntegrityReport;
   if (original == null) return unavailable("missing_source");
   if (original.length > MAX_INPUT || (tailored?.length ?? 0) > MAX_INPUT) return unavailable("input_limit");
   if (!original.trim()) return unavailable("empty_source");
@@ -362,7 +367,7 @@ export function verifyResumeIntegrity(
   for (const candidate of generated) {
     if (candidate.polarity !== "positive") continue;
     const { category, key, value, detail, responsibility: duty, scope, scopeKind, text, start, end, matchStart, matchEnd, section } = candidate;
-    const identity = JSON.stringify([category, key, value, detail, duty, lower(scope ?? ""), scopeKind, lower(section ?? "")]);
+    const identity = JSON.stringify([category, key, value, detail, duty, lower(scope ?? ""), scopeKind, lower(section ?? ""), candidate.requiresScope]);
     if (seen.has(identity)) continue;
     seen.add(identity);
     const match = compare(candidate, byClaim.get(`${category}:${key}`) ?? []);

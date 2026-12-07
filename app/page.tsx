@@ -14,7 +14,9 @@ export default function CVTailorApp() {
     jobDescription,
     setJobDescription,
     resumeText,
-    setResumeText,
+    editResumeText,
+    beginResumeUpload,
+    setUploadedResumeText,
     results,
     loading,
     streamingStarted,
@@ -44,7 +46,8 @@ export default function CVTailorApp() {
     handleFileUpload: handleResumeUpload,
     reset: resetResumeParser,
   } = useFileParser({
-    setText: setResumeText,
+    setText: setUploadedResumeText,
+    onUploadStart: beginResumeUpload,
     setError,
     cacheType: "resume",
   });
@@ -61,16 +64,16 @@ export default function CVTailorApp() {
   });
 
   useEffect(() => {
-    if (resumeText.trim() === "" && resumeFile) {
+    if (!isResumeParsing && resumeText.trim() === "" && resumeFile) {
       resetResumeParser();
     }
-  }, [resumeText, resumeFile, resetResumeParser]);
+  }, [isResumeParsing, resumeText, resumeFile, resetResumeParser]);
 
   useEffect(() => {
-    if (jobDescription.trim() === "" && jdFile) {
+    if (!isJdParsing && jobDescription.trim() === "" && jdFile) {
       resetJdParser();
     }
-  }, [jobDescription, jdFile, resetJdParser]);
+  }, [isJdParsing, jobDescription, jdFile, resetJdParser]);
 
   const handleFullReset = () => {
     resetTailor();
@@ -147,7 +150,10 @@ export default function CVTailorApp() {
         {!shouldShowResults ? (
           <CVTailorForm
             resumeText={resumeText}
-            setResumeText={setResumeText}
+            setResumeText={(text) => {
+              if (!text.trim() || !resumeText.trim()) resetResumeParser();
+              editResumeText(text);
+            }}
             resumeFile={resumeFile}
             handleResumeUpload={handleResumeUpload}
             jobDescription={jobDescription}
