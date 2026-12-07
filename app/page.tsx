@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import React, { useEffect } from "react";
 import { useCVTailor } from "@/hooks/useCVTailor";
 import { useFileParser } from "@/hooks/useFileParser";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
 import { CVTailorForm } from "@/components/CVTailorForm";
 import { Analysis } from "@/components/Analysis";
+import { ResumeIntegrityReport } from "@/components/ResumeIntegrityReport";
 import { ResumePreview } from "@/components/ResumePreview";
 import { FileCheck } from "lucide-react";
 
@@ -17,6 +18,7 @@ export default function CVTailorApp() {
     editResumeText,
     beginResumeUpload,
     setUploadedResumeText,
+    integrityReport,
     results,
     loading,
     streamingStarted,
@@ -181,6 +183,7 @@ export default function CVTailorApp() {
                     analysisRetrying={analysisRetrying}
                     htmlComplete={htmlComplete}
                   />
+                  <ResumeIntegrityReport report={integrityReport} />
                 </div>
               </aside>
 
