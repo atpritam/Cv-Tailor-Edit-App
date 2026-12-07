@@ -55,7 +55,12 @@ export function extractResumeHtml(html: string, parse: (html: string) => Node):
     if (el && (tag === "section" || /^(?:about|skills|experience|projects|education|contact)$/.test(block))) {
       const heading = Array.from(el.children).find((child) => /^h[1-6]$/.test(child.localName));
       const section = ((heading ? visibleLabel(heading).trim() : "") || block).slice(0, 180);
-      scope = { section, requiresScope: /^(?:projects|(?:work |professional )?experience)$/i.test(section) };
+      scope = {
+        ...scope,
+        section,
+        requiresScope: scope.requiresScope || /^(?:experience|projects)$/.test(block) ||
+          /^(?:projects|(?:work |professional )?experience)$/i.test(section),
+      };
     }
     if (el && block === "project") {
       const label = el.querySelector('[data-field="role-company"]') ?? Array.from(el.children).find((child) => /^h[2-6]$/.test(child.localName));

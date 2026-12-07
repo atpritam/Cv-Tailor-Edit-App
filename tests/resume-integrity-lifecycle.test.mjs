@@ -114,6 +114,22 @@ test("adapter limits raw HTML before parsing and rejects oversized extracted tex
   assert.equal(extractResumeHtml("<pre>", () => el("pre", {}, text("Rust\nC#"))).text, "Rust\nC#\n");
 });
 
+test("display headings and nested sections preserve required work and project scope", () => {
+  const body = el("section", {}, el("h3", {}, text("Highlights")), el("p", {}, text(reduced)));
+  const project = el("div", { "data-block": "project" },
+    el("p", { "data-field": "role-company" }, text("Developer | Atlas (Project)")), body);
+  const experience = el("section", { "data-block": "experience" },
+    el("h2", {}, text("Work History")), el("p", {}, text(reduced)));
+  for (const root of [project, experience]) {
+    const parsed = extractResumeHtml("<fixture>", () => root);
+    const report = verifyResumeIntegrity(reduced, parsed.text, { tailored: parsed.context });
+    assert.equal(report.findings[0].status, "unverified");
+  }
+  const scoped = extractResumeHtml("<fixture>", () => project);
+  const report = verifyResumeIntegrity(`Project: Atlas\n${reduced}`, scoped.text, { tailored: scoped.context });
+  assert.equal(report.findings[0].status, "supported");
+});
+
 test("locked parser decodes entities without running scripts", async (t) => {
   const worker = await import("linkedom/worker").catch((error) => {
     if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
