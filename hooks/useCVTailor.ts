@@ -1,8 +1,12 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useMemo, useState, useRef } from "react";
+import { parseHTML } from "linkedom/worker";
 import type { TailorResult, ResumeVersion, ChatMessage } from "@/lib/types";
 import { toast } from "@/hooks/use-toast";
+import { extractResumeHtml } from "@/lib/resume-html-text";
+import { unavailableIntegrityReport, verifyResumeIntegrity } from "@/lib/resume-integrity";
+import { createRevision, editedSource, integrityInputs, type BoundResumeSource, type OriginalResume } from "@/lib/resume-source";
 
 const MAX_HISTORY_VERSIONS = 5;
 
@@ -18,6 +22,23 @@ export function useCVTailor() {
   const [analysisComplete, setAnalysisComplete] = useState(false);
   const [htmlComplete, setHtmlComplete] = useState(false);
   const [analysisRetrying, setAnalysisRetrying] = useState(false);
+  const originalSource = useRef<OriginalResume | null>(null);
+  const [runSource, setRunSource] = useState<BoundResumeSource>(undefined);
+  const [requests] = useState(createRevision);
+  const activeHtml = htmlComplete ? results?.tailoredResumeHtml : undefined;
+  const integrityReport = useMemo(() => {
+    const inputs = integrityInputs(runSource, activeHtml);
+    if ("reason" in inputs) return unavailableIntegrityReport(inputs.reason);
+    const generated = extractResumeHtml(inputs.html, (html) =>
+      parseHTML(`<!doctype html><html><body>${html}</body></html>`).document.body as unknown as Node);
+    if ("reason" in generated) return unavailableIntegrityReport(generated.reason);
+    if (!generated.text.trim()) return unavailableIntegrityReport("no_completed_resume");
+    try {
+      return verifyResumeIntegrity(inputs.source, generated.text, { tailored: generated.context });
+    } catch {
+      return unavailableIntegrityReport("verification_failed");
+    }
+  }, [runSource, activeHtml]);
 
   const [versionHistory, setVersionHistory] = useState<ResumeVersion[]>([]);
   const [currentVersionIndex, setCurrentVersionIndex] = useState<number>(-1);
@@ -27,15 +48,45 @@ export function useCVTailor() {
   const jobTitleRef = useRef<string>("");
   const jobDescriptionSummaryRef = useRef<string>("");
 
-  const eventSourceRef = useRef<EventSource | null>(null);
+  const invalidateRun = () => {
+    requests.next();
+    setRunSource(undefined);
+    setResults(null);
+    setHtmlComplete(false);
+    setLoading(false);
+    setRefining(false);
+    setStreamingStarted(false);
+  };
 
-  const addVersion = (html: string, description: string) => {
+  const beginResumeUpload = () => {
+    originalSource.current = { kind: "missing_source" };
+    setResumeText("");
+    invalidateRun();
+  };
+
+  const setUploadedResumeText = (text: string, source?: OriginalResume) => {
+    if (source) originalSource.current = source;
+    setResumeText(text);
+  };
+
+  const editResumeText = (text: string) => {
+    originalSource.current = editedSource(originalSource.current, resumeText, text);
+    if (!text.trim()) invalidateRun();
+    setResumeText(text);
+  };
+
+  const addVersion = (html: string, description: string, initial = false) => {
     const newVersion: ResumeVersion = {
       id: `v-${Date.now()}`,
       html,
       timestamp: Date.now(),
       changeDescription: description,
     };
+    if (initial) {
+      setVersionHistory([newVersion]);
+      setCurrentVersionIndex(0);
+      return;
+    }
 
     setVersionHistory((prev) => {
       const baseHistory =
@@ -67,7 +118,11 @@ export function useCVTailor() {
       return;
     }
 
+    const revision = requests.next();
+    const current = () => requests.isCurrent(revision);
+    setRunSource(originalSource.current);
     setLoading(true);
+    setRefining(false);
     setStreamingStarted(false);
     setAnalysisComplete(false);
     setHtmlComplete(false);
@@ -114,10 +169,14 @@ export function useCVTailor() {
         throw new Error("No reader available");
       }
 
-      let buffer = "";
+      let buffer = "", receivedHtml = false;
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!current()) {
+          await reader.cancel();
+          return;
+        }
 
         if (done) break;
 
@@ -194,7 +253,10 @@ export function useCVTailor() {
                 data.type === "html_complete"
               ) {
                 // Update HTML as it comes in
+                if (receivedHtml) continue;
                 if (data.type === "html_complete") {
+                  if (typeof data.data.tailoredResumeHtml !== "string" || !data.data.tailoredResumeHtml.trim()) continue;
+                  receivedHtml = true;
                   setHtmlComplete(true);
                 }
 
@@ -218,6 +280,7 @@ export function useCVTailor() {
                   addVersion(
                     data.data.tailoredResumeHtml,
                     "Initial tailored resume",
+                    true,
                   );
                 }
               } else if (data.type === "complete") {
@@ -244,6 +307,7 @@ export function useCVTailor() {
         }
       }
     } catch (err) {
+      if (!current()) return;
       const errorMessage =
         err instanceof Error
           ? err.message
@@ -263,9 +327,11 @@ export function useCVTailor() {
       setAnalysisComplete(false);
       setHtmlComplete(false);
     } finally {
-      setLoading(false);
-      setStreamingStarted(false);
-      setAnalysisRetrying(false);
+      if (current()) {
+        setLoading(false);
+        setStreamingStarted(false);
+        setAnalysisRetrying(false);
+      }
     }
   };
 
@@ -289,6 +355,8 @@ export function useCVTailor() {
   const sendChatMessage = async (message: string) => {
     if (!results) return;
 
+    const revision = requests.next();
+    const current = () => requests.isCurrent(revision);
     setLoading(true);
     setRefining(true);
     setError("");
@@ -318,6 +386,7 @@ export function useCVTailor() {
       });
 
       const data = await response.json();
+      if (!current()) return;
 
       if (!response.ok) {
         throw new Error(data.error || "Failed to process your request");
@@ -337,6 +406,7 @@ export function useCVTailor() {
         { role: "assistant", parts: [{ text: data.chatResponse }] },
       ]);
     } catch (err) {
+      if (!current()) return;
       const errorMessage =
         err instanceof Error
           ? err.message
@@ -353,8 +423,10 @@ export function useCVTailor() {
 
       setChatHistory(chatHistory);
     } finally {
-      setLoading(false);
-      setRefining(false);
+      if (current()) {
+        setLoading(false);
+        setRefining(false);
+      }
     }
   };
 
@@ -402,9 +474,10 @@ export function useCVTailor() {
   const canRedo = currentVersionIndex < versionHistory.length - 1;
 
   const reset = () => {
+    invalidateRun();
+    originalSource.current = null;
     setJobDescription("");
     setResumeText("");
-    setResults(null);
     setError("");
     setChatHistory([]);
     setOriginalTailoredHtml("");
@@ -413,22 +486,18 @@ export function useCVTailor() {
     jobDescriptionSummaryRef.current = "";
     setVersionHistory([]);
     setCurrentVersionIndex(-1);
-    setStreamingStarted(false);
     setAnalysisComplete(false);
-    setHtmlComplete(false);
     setAnalysisRetrying(false);
-
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-      eventSourceRef.current = null;
-    }
   };
 
   return {
     jobDescription,
     setJobDescription,
     resumeText,
-    setResumeText,
+    editResumeText,
+    beginResumeUpload,
+    setUploadedResumeText,
+    integrityReport,
     results,
     loading,
     streamingStarted,

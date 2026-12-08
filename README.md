@@ -76,6 +76,51 @@ pnpm build && pnpm start  # Production
 - [image.ts](lib/image.ts): Image preprocessing optimization
 - [gen-ai.ts](services/gen-ai.ts): Multi-model AI service with retry logic
 
+## Résumé Integrity Engine
+
+The integrity report helps you review whether the original résumé supports claims in the tailored version. It checks technical skills, numerical achievements, and explicit experience durations. Each finding shows the tailored claim and any relevant original excerpt the engine found.
+
+| Status | Meaning |
+| --- | --- |
+| **Supported** | The original résumé contains matching evidence in the relevant context. |
+| **Unverified** | Matching evidence is missing, weak, or ambiguous. |
+| **Potential conflict** | Comparable original evidence appears to contradict the tailored claim. |
+
+At the start of a tailoring run, the app binds an immutable snapshot of the original evidence to that result. The deterministic verifier runs automatically in the browser after tailoring, refinement, undo, and redo. It compares the active completed version with the same snapshot, with no live Gemini verification, extra API calls, or new dependencies.
+
+Original evidence can come from pasted or typed text, a TXT upload, or a PDF with selectable text. Image transcriptions and PDFs without selectable text require the original text to be provided separately. Verification also shows as unavailable if the original evidence is missing or empty, a restored result has no bound source, the tailored version is incomplete or unreadable, or a verification limit is exceeded.
+
+### Tests and synthetic evaluation
+
+Use Node.js 24 to run the tests locally. The evaluation harness prints its measurements and checks the scoring logic.
+
+```bash
+# Regression tests
+node --experimental-strip-types --test --test-isolation=none tests/resume-integrity.test.mjs tests/resume-integrity-lifecycle.test.mjs tests/resume-integrity-report.test.mjs
+
+# Synthetic evaluation
+node --experimental-strip-types --test --test-isolation=none tests/resume-integrity-evaluation.test.mjs
+```
+
+The evaluation used 14 fictional résumé pairs with 43 labeled claims. The [fixtures](tests/fixtures/integrity-evaluation.json) and labels were frozen before execution, are separate from development regressions, and lack independent annotation. Unverified and Potential conflict both count as issue warnings.
+
+| Measure | Result |
+| --- | ---: |
+| True positives / false positives / false negatives | 20 / 5 / 6 |
+| Issue-warning precision | 80.0% |
+| Issue-warning recall | 76.9% |
+| Issue-warning F1 | 78.4% |
+| Exact-status accuracy | 67.4% |
+| Claim extraction coverage | 81.4% |
+
+These results describe the synthetic dataset and do not estimate real-world accuracy. The verifier measures support within the supplied documents and cannot establish real-world factual truth.
+
+### Limitations
+
+- Skill extraction uses a limited technology vocabulary. Some numerical expressions, such as spelled-out counts, and duration expressions, such as compound durations, are skipped.
+- Paraphrases, responsibility differences, or ambiguous role and project scope can prevent matches. Flattened PDF text can lose layout cues. Contact information that resembles a claim can trigger a false positive.
+- Standalone TypeScript and ESLint checks have existing upstream failures. Browser smoke testing used headless Firefox. Other browsers and screen readers still need coverage.
+
 ---
 
 **Built by [Pritam](https://github.com/atpritam)** • [Contact](mailto:atpritam@outlook.com)

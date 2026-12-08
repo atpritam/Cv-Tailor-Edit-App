@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect } from "react";
+import React, { useEffect } from "react";
 import { useCVTailor } from "@/hooks/useCVTailor";
 import { useFileParser } from "@/hooks/useFileParser";
 import { useProfilePhoto } from "@/hooks/useProfilePhoto";
 import { CVTailorForm } from "@/components/CVTailorForm";
 import { Analysis } from "@/components/Analysis";
+import { ResumeIntegrityReport } from "@/components/ResumeIntegrityReport";
 import { ResumePreview } from "@/components/ResumePreview";
 import { FileCheck } from "lucide-react";
 
@@ -14,7 +15,10 @@ export default function CVTailorApp() {
     jobDescription,
     setJobDescription,
     resumeText,
-    setResumeText,
+    editResumeText,
+    beginResumeUpload,
+    setUploadedResumeText,
+    integrityReport,
     results,
     loading,
     streamingStarted,
@@ -44,7 +48,8 @@ export default function CVTailorApp() {
     handleFileUpload: handleResumeUpload,
     reset: resetResumeParser,
   } = useFileParser({
-    setText: setResumeText,
+    setText: setUploadedResumeText,
+    onUploadStart: beginResumeUpload,
     setError,
     cacheType: "resume",
   });
@@ -61,16 +66,16 @@ export default function CVTailorApp() {
   });
 
   useEffect(() => {
-    if (resumeText.trim() === "" && resumeFile) {
+    if (!isResumeParsing && resumeText.trim() === "" && resumeFile) {
       resetResumeParser();
     }
-  }, [resumeText, resumeFile, resetResumeParser]);
+  }, [isResumeParsing, resumeText, resumeFile, resetResumeParser]);
 
   useEffect(() => {
-    if (jobDescription.trim() === "" && jdFile) {
+    if (!isJdParsing && jobDescription.trim() === "" && jdFile) {
       resetJdParser();
     }
-  }, [jobDescription, jdFile, resetJdParser]);
+  }, [isJdParsing, jobDescription, jdFile, resetJdParser]);
 
   const handleFullReset = () => {
     resetTailor();
@@ -147,7 +152,10 @@ export default function CVTailorApp() {
         {!shouldShowResults ? (
           <CVTailorForm
             resumeText={resumeText}
-            setResumeText={setResumeText}
+            setResumeText={(text) => {
+              if (!text.trim() || !resumeText.trim()) resetResumeParser();
+              editResumeText(text);
+            }}
             resumeFile={resumeFile}
             handleResumeUpload={handleResumeUpload}
             jobDescription={jobDescription}
@@ -175,6 +183,7 @@ export default function CVTailorApp() {
                     analysisRetrying={analysisRetrying}
                     htmlComplete={htmlComplete}
                   />
+                  <ResumeIntegrityReport report={integrityReport} />
                 </div>
               </aside>
 
