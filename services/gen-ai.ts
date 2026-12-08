@@ -1,244 +1,135 @@
-import { GoogleGenAI } from "@google/genai";
-import type { Content, Part, GenerateContentConfig } from "@google/genai/types";
-import { ChatMessage } from "@/lib/types";
+import { ApiError, GoogleGenAI, ThinkingLevel } from "@google/genai";
+import type { Content, GenerateContentConfig } from "@google/genai";
+import type { ChatMessage } from "@/lib/types";
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GOOGLE_AI_API_KEY || "",
 });
 
-const generationConfig: GenerateContentConfig = {
-  temperature: 0.7,
-  topK: 40,
-  topP: 0.95,
-  maxOutputTokens: 8192,
-  responseMimeType: "application/json",
-  thinkingConfig: {
-    thinkingBudget: 0,
-  },
-};
+const flashLite = "gemini-3.5-flash-lite";
+const modelSettings = {
+  primary: ["GEMINI_PRIMARY_MODEL", flashLite],
+  refine: ["GEMINI_REFINE_MODEL", flashLite],
+  image: ["GEMINI_IMAGE_MODEL", flashLite],
+  fallback: ["GEMINI_FALLBACK_MODEL", "gemini-3.6-flash"],
+} as const;
 
-const MODELS = {
-  primary: "gemini-2.5-flash",
-  refine: "gemini-2.5-flash-lite",
-  fallback: "gemini-3-flash-preview",
-};
+type ModelRole = keyof typeof modelSettings;
 
-const mapToGoogleHistory = (history: ChatMessage[]): Content[] => {
-  let historyWithoutLast = history.slice(0, -1);
+function modelFor(role: ModelRole) {
+  const [variable, defaultModel] = modelSettings[role];
+  return (process.env[variable]?.trim() || defaultModel).replace(/^models\//, "");
+}
 
-  const firstUserIndex = historyWithoutLast.findIndex(
-    (msg) => msg.role === "user",
-  );
+async function generateWithModels<T>(
+  role: Exclude<ModelRole, "fallback">,
+  maxAttempts: number,
+  generate: (model: string, config: GenerateContentConfig, fallback: boolean) => Promise<T>,
+  canRetry = () => true,
+): Promise<T> {
+  const primary = modelFor(role);
+  const fallback = modelFor("fallback");
+  const models = primary === fallback ? [primary] : [primary, fallback];
+  let lastError: Error | undefined;
 
-  if (firstUserIndex === -1) {
-    return [];
+  for (const model of models) {
+    const isFallback = model !== primary;
+    const attempts = isFallback ? 1 : maxAttempts;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const signal = AbortSignal.timeout(30_000);
+      const config: GenerateContentConfig = {
+        maxOutputTokens: role === "image" ? 4096 : 8192,
+        responseMimeType: role === "image" ? "text/plain" : "application/json",
+        thinkingConfig: { thinkingLevel: isFallback ? ThinkingLevel.MEDIUM : ThinkingLevel.MINIMAL },
+        abortSignal: signal,
+      };
+      try {
+        return await generate(model, config, isFallback);
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : undefined;
+        lastError = Object.assign(new Error(
+          status ? `Gemini request failed (HTTP ${status}).`
+            : signal.aborted ? "Gemini request timed out." : "Gemini request failed.",
+        ), { status });
+        if (!canRetry()) throw lastError;
+        if (status === 404) break;
+        if (!signal.aborted && ![408, 429, 500, 502, 503, 504].includes(status ?? 0)) throw lastError;
+        if (attempt < attempts) {
+          const delay = status === 429 ? Math.min(1000 * 2 ** (attempt - 1), 8000) : 500;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    }
   }
+  throw lastError ?? new Error("Gemini request failed.");
+}
 
-  if (firstUserIndex > 0) {
-    historyWithoutLast = historyWithoutLast.slice(firstUserIndex);
-  }
+function mapToGoogleHistory(history: ChatMessage[]): Content[] {
+  const previous = history.slice(0, -1);
+  const firstUserIndex = previous.findIndex(({ role }) => role === "user");
+  if (firstUserIndex === -1) return [];
 
-  return historyWithoutLast.map((msg) => {
-    const role = msg.role === "assistant" ? "model" : msg.role;
-    const parts: Part[] = msg.parts.map((part) => ({ text: part.text }));
-    return { role, parts };
-  });
-};
+  return previous.slice(firstUserIndex).map(({ role, parts }) => ({
+    role: role === "assistant" ? "model" : role,
+    parts: parts.map(({ text }) => ({ text })),
+  }));
+}
 
 export async function generateTextFromImage(
   prompt: string,
   image: { mimeType: string; data: string },
 ): Promise<string> {
-  const imagePart: Part = {
-    inlineData: {
-      mimeType: image.mimeType,
-      data: image.data,
-    },
-  };
-
-  const textPart: Part = {
-    text: prompt,
-  };
-
-  const imageConfig: GenerateContentConfig = {
-    temperature: 0.2,
-    topK: 32,
-    topP: 1,
-    maxOutputTokens: 4096,
-    responseMimeType: "text/plain",
-  };
-
-  try {
-    const timeoutPromise = new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Image processing timeout")), 30000),
-    );
-
-    const result = await Promise.race([
-      ai.models.generateContent({
-        model: MODELS.refine, // gemini-2.5-flash-lite
-        contents: [{ role: "user", parts: [textPart, imagePart] }],
-        config: imageConfig,
-      }),
-      timeoutPromise,
-    ]);
-
-    const res: any = result as any;
-    return res?.text || "";
-  } catch (err) {
-    console.error("Image generation failed:", err);
-    throw new Error("Failed to extract text from image.");
-  }
+  return generateWithModels("image", 1, async (model, config) => {
+    const result = await ai.models.generateContent({
+      model,
+      contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: image }] }],
+      config,
+    });
+    return result.text || "";
+  });
 }
 
-/**
- * Standard generation with retry
- */
 export async function generateContentWithRetry(
   prompt: string,
   history: ChatMessage[] = [],
   maxAttempts = 2,
   refine = false,
 ): Promise<string> {
-  const modelsToTry = [MODELS.primary, MODELS.fallback];
-  if (refine) {
-    modelsToTry.unshift(MODELS.refine);
-  }
-  let lastError: unknown = null;
-
   const googleHistory = mapToGoogleHistory(history);
-  const useChat = googleHistory.length > 0;
-
-  for (const modelName of modelsToTry) {
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        let result: any;
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Timeout")), 30000),
-        );
-
-        if (useChat) {
-          const chat = ai.chats.create({
-            model: modelName,
-            config: generationConfig,
-            history: googleHistory,
-          });
-          result = await Promise.race([
-            chat.sendMessage({ message: prompt }),
-            timeoutPromise,
-          ]);
-        } else {
-          result = await Promise.race([
-            ai.models.generateContent({
-              model: modelName,
-              contents: prompt,
-              config: generationConfig,
-            }),
-            timeoutPromise,
-          ]);
-        }
-
-        const res: any = result as any;
-        return res?.text || "";
-      } catch (err: unknown) {
-        lastError = err;
-        const isRateLimit = /429|quota|exhausted|Too Many Requests/i.test(
-          String(err),
-        );
-
-        if (isRateLimit) {
-          // Exponential backoff for rate limits: 1s, 2s, 4s, etc.
-          const backoffMs = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
-          console.log(`Rate limit hit, waiting ${backoffMs}ms before retry...`);
-          await new Promise((r) => setTimeout(r, backoffMs));
-
-          // For rate limits, retry with same model before falling back
-          if (attempt < maxAttempts) {
-            continue;
-          }
-          // If all retries exhausted, try fallback model
-          break;
-        }
-
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 500));
-        }
-      }
-    }
-  }
-
-  throw lastError || new Error("All models failed");
+  return generateWithModels(refine ? "refine" : "primary", maxAttempts, async (model, config) => {
+    const result = googleHistory.length
+      ? await ai.chats.create({ model, config, history: googleHistory }).sendMessage({ message: prompt })
+      : await ai.models.generateContent({ model, contents: prompt, config });
+    return result.text || "";
+  });
 }
 
-/**
- * Streaming generation with progressive callbacks
- * Calls onChunk for each piece of content as it arrives
- */
 export async function generateContentStreaming(
   prompt: string,
   onChunk: (chunk: string, accumulated: string) => void,
-  onComplete?: (fullText: string) => void,
+  onComplete?: (fullText: string) => void | Promise<void>,
   maxAttempts = 3,
 ): Promise<string> {
-  let lastError: unknown = null;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const streamConfig: GenerateContentConfig = {
-        temperature: 0.7,
-        topK: 40,
-        topP: 0.95,
-        maxOutputTokens: 8192,
-        responseMimeType: "text/plain",
-        thinkingConfig: {
-          thinkingBudget: 0,
-        },
-      };
-
-      const result = await ai.models.generateContentStream({
-        model: MODELS.primary,
-        contents: prompt,
-        config: streamConfig,
-      });
-
-      let accumulated = "";
-
-      for await (const chunk of result) {
-        const chunkText = chunk.text || "";
-        accumulated += chunkText;
-        onChunk(chunkText, accumulated);
-      }
-
-      if (onComplete) {
-        onComplete(accumulated);
-      }
-
-      return accumulated;
-    } catch (err) {
-      lastError = err;
-      const isRateLimit = /429|quota|exhausted|Too Many Requests/i.test(
-        String(err),
-      );
-
-      if (isRateLimit && attempt < maxAttempts) {
-        const backoffMs = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
-        console.log(
-          `Streaming rate limit hit, waiting ${backoffMs}ms before retry...`,
-        );
-        await new Promise((r) => setTimeout(r, backoffMs));
-        continue;
-      }
-
-      console.error("Streaming failed:", err);
-      // Fallback to non-streaming only on final attempt
-      if (attempt === maxAttempts) {
-        const text = await generateContentWithRetry(prompt, [], 1);
-        if (onComplete) {
-          onComplete(text);
-        }
-        return text;
-      }
+  let emitted = false;
+  const text = await generateWithModels("primary", maxAttempts, async (model, config, fallback) => {
+    if (fallback) {
+      const result = await ai.models.generateContent({ model, contents: prompt, config });
+      return result.text || "";
     }
-  }
 
-  throw lastError || new Error("Streaming failed after retries");
+    const stream = await ai.models.generateContentStream({
+      model, contents: prompt, config: { ...config, responseMimeType: "text/plain" },
+    });
+    let accumulated = "";
+    for await (const { text } of stream) {
+      if (!text) continue;
+      accumulated += text;
+      emitted = true;
+      onChunk(text, accumulated);
+    }
+    return accumulated;
+  }, () => !emitted);
+
+  await onComplete?.(text);
+  return text;
 }

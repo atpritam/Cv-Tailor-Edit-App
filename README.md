@@ -25,7 +25,7 @@ AI-powered resume ATS optimization with real-time streaming and multi-modal proc
 ## Tech Stack
 
 - **Next.js 15** + TypeScript + Tailwind CSS
-- **Google Gemini** (2.5 Flash, Flash Lite, 3 Flash Preview)
+- **Google Gemini** (3.5 Flash-Lite and 3.6 Flash)
 - **Server-Sent Events (SSE)** for real-time streaming
 - **pnpm:** A fast, disk space efficient package manager.
 
@@ -47,10 +47,25 @@ pnpm install
 ### Environment Variables
 
 ```env
-GEMINI_API_KEY=your_gemini_api_key
+GOOGLE_AI_API_KEY=your_gemini_api_key
 BROWSERLESS_API_TOKEN=your_token  # For PDF generation
 CUSTOMJS_API_KEY=your_key          # Fallback (optional)
 ```
+
+Optional server-side model settings and defaults
+
+```env
+GEMINI_PRIMARY_MODEL=gemini-3.5-flash-lite
+GEMINI_REFINE_MODEL=gemini-3.5-flash-lite
+GEMINI_IMAGE_MODEL=gemini-3.5-flash-lite
+GEMINI_FALLBACK_MODEL=gemini-3.6-flash
+```
+
+Unset or blank settings use the defaults. Choose overrides compatible with the
+configured Gemini Generate Content parameters. Primary, refinement, and image
+models use minimal thinking. The fallback uses medium thinking. Primary models
+must support streaming, image and fallback models must accept inline images,
+and models serving tailoring or refinement must support JSON output.
 
 ### Run
 
